@@ -91,7 +91,10 @@ async def call_remediation(
                 "messageId": str(uuid.uuid4()), "role": "ROLE_USER",
                 "parts": [{"text": request.model_dump_json()}],
             },
-            "configuration": {"acceptedOutputModes": ["text/plain", "application/json"]},
+            "configuration": {
+                "acceptedOutputModes": ["text/plain", "application/json"],
+                "returnImmediately": True,
+            },
         })
 
         def _unwrap_task(res: dict) -> dict | None:
