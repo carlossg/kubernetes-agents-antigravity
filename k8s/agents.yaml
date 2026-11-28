@@ -330,6 +330,7 @@ spec:
                 secretKeyRef:
                   name: remediation-agent-secret
                   key: REMEDIATION_AGENT_TOKEN
+                  optional: true
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -457,6 +458,7 @@ spec:
                 secretKeyRef:
                   name: remediation-agent-secret
                   key: REMEDIATION_AGENT_TOKEN
+                  optional: true
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:

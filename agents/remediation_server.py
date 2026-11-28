@@ -107,6 +107,7 @@ def _validate_branch(branch: str) -> str:
         or not branch
         or branch.startswith("/")
         or branch.endswith("/")
+        or branch.endswith(".")
         or branch.startswith("-")
         or branch.endswith(".lock")
         or ".." in branch
@@ -115,9 +116,37 @@ def _validate_branch(branch: str) -> str:
     ):
         raise ValueError(f"Invalid branch name: {branch!r}")
     segments = branch.split("/")
-    if any(seg in {"", ".", ".."} for seg in segments):
+    if any(seg in {"", ".", ".."} or seg.startswith(".") or seg.endswith(".lock") for seg in segments):
         raise ValueError(f"Invalid branch segment: {branch!r}")
     return "/".join(quote(seg, safe="") for seg in segments)
+
+
+def _iter_fenced_blocks(text: str) -> list[str]:
+    """Extract CommonMark-style fenced code block bodies without closing on inner fences."""
+    blocks: list[str] = []
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        m = re.match(r"^[ ]{0,3}(`{3,}|~{3,})", lines[idx])
+        if not m:
+            idx += 1
+            continue
+        fence = m.group(1)
+        marker, fence_len = fence[0], len(fence)
+        idx += 1
+        body_lines: list[str] = []
+        closed = False
+        while idx < len(lines):
+            close_m = re.match(rf"^[ ]{{0,3}}({re.escape(marker)}{{{fence_len},}})[ \t]*$", lines[idx])
+            if close_m:
+                closed = True
+                idx += 1
+                break
+            body_lines.append(lines[idx])
+            idx += 1
+        if closed:
+            blocks.append("\n".join(body_lines))
+    return blocks
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -139,7 +168,7 @@ def extract_json(text: str) -> dict[str, Any]:
             except json.JSONDecodeError:
                 idx = pos + 1
 
-    for fenced in re.findall(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.DOTALL):
+    for fenced in _iter_fenced_blocks(text):
         _scan(fenced)
     if not any("path" in obj and "newContent" in obj for obj in candidates):
         _scan(text)
@@ -268,7 +297,19 @@ class GitHubRepo:
         if new_content == existing_content:
             raise ValueError(f"Proposed content for '{validated_path}' makes no changes")
 
-        await self._request("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base_sha})
+        branch_created = False
+        try:
+            await self._request("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base_sha})
+            branch_created = True
+        except httpx.HTTPError:
+            try:
+                created_sha = await self._get_branch_sha(branch)
+                branch_created = created_sha == base_sha
+            except Exception:
+                pass
+            if not branch_created:
+                raise
+
         try:
             await self._request(
                 "PUT",
@@ -280,18 +321,29 @@ class GitHubRepo:
                     "branch": branch,
                 },
             )
-            pr = await self._request(
-                "POST",
-                "/pulls",
-                json={"title": title, "head": branch, "base": self.base_branch, "body": body},
-            )
-            return pr["html_url"]
-        except BaseException:
             try:
-                async with asyncio.timeout(10):
-                    await self._request("DELETE", f"/git/refs/heads/{_validate_branch(branch)}")
-            except BaseException:
-                logger.warning("Failed to delete orphaned branch %s", branch, exc_info=True)
+                pr = await self._request(
+                    "POST",
+                    "/pulls",
+                    json={"title": title, "head": branch, "base": self.base_branch, "body": body},
+                )
+                return pr["html_url"]
+            except httpx.HTTPError:
+                existing = await self._request(
+                    "GET",
+                    "/pulls",
+                    params={"head": f"{self.owner}:{branch}", "base": self.base_branch, "state": "open"},
+                )
+                if isinstance(existing, list) and existing and isinstance(existing[0], dict) and existing[0].get("html_url"):
+                    return existing[0]["html_url"]
+                raise
+        except BaseException:
+            if branch_created:
+                try:
+                    async with asyncio.timeout(10):
+                        await self._request("DELETE", f"/git/refs/heads/{_validate_branch(branch)}")
+                except BaseException:
+                    logger.warning("Failed to delete orphaned branch %s", branch, exc_info=True)
             raise
 
     async def create_issue(self, title: str, body: str, labels: list[str] | None = None) -> str:
@@ -651,6 +703,20 @@ def _is_authorized(http_request: Request) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
+def _is_valid_jsonrpc_id(req_id: Any) -> bool:
+    if isinstance(req_id, bool):
+        return False
+    if isinstance(req_id, str):
+        try:
+            req_id.encode("utf-8")
+            return True
+        except UnicodeEncodeError:
+            return False
+    if isinstance(req_id, float):
+        return math.isfinite(req_id)
+    return isinstance(req_id, (int, type(None)))
+
+
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"Invalid JSON constant: {value}")
 
@@ -729,10 +795,7 @@ def register_remediation_routes(
         except Exception:
             return _rpc_error(None, -32700, "Parse error")
         req_id = payload.get("id") if isinstance(payload, dict) else None
-        valid_id = not isinstance(req_id, bool) and (
-            isinstance(req_id, (str, int, type(None)))
-            or (isinstance(req_id, float) and math.isfinite(req_id))
-        )
+        valid_id = _is_valid_jsonrpc_id(req_id)
         if (
             not isinstance(payload, dict)
             or payload.get("jsonrpc") != "2.0"
@@ -740,6 +803,10 @@ def register_remediation_routes(
             or not valid_id
         ):
             return _rpc_error(req_id if valid_id else None, -32600, "Invalid Request")
+
+        a2a_version = http_request.headers.get("A2A-Version")
+        if a2a_version is not None and a2a_version.strip() != "1.0":
+            return _rpc_error(req_id, -32009, f"Unsupported A2A-Version: {a2a_version}")
 
         method = payload["method"]
         params = payload.get("params")
@@ -749,16 +816,21 @@ def register_remediation_routes(
             return _rpc_error(req_id, -32602, "Invalid params")
 
         if method == "SendMessage":
+            message = params.get("message")
+            if isinstance(message, dict) and message.get("taskId") is not None:
+                return _rpc_error(req_id, -32602, "Task continuation via message.taskId is not supported")
             try:
                 remediation_req = _parse_remediation_request(params)
             except (ValueError, ValidationError) as exc:
                 return _rpc_error(req_id, -32602, f"Invalid RemediationRequest: {exc}")
 
-            message = params.get("message")
             context_id = message.get("contextId") if isinstance(message, dict) else None
             task_id = store.create(context_id=context_id if isinstance(context_id, str) else None)
             if task_id is None:
                 return _rpc_error(req_id, -32000, "Server busy: active task capacity reached")
+
+            config = params.get("configuration")
+            return_immediately = bool(config.get("returnImmediately")) if isinstance(config, dict) else False
 
             async def _run():
                 try:
@@ -770,7 +842,10 @@ def register_remediation_routes(
                     logger.exception("Unhandled error in remediation task %s", task_id)
                     store.fail(task_id, str(exc) or type(exc).__name__)
 
-            store.track(asyncio.create_task(_run()))
+            worker = asyncio.create_task(_run())
+            store.track(worker)
+            if not return_immediately:
+                await worker
             return {"jsonrpc": "2.0", "id": req_id, "result": {"task": store.get(task_id)}}
 
         if method == "GetTask":

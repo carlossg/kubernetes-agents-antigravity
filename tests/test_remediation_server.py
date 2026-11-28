@@ -71,9 +71,11 @@ class RepoHelpersTests(unittest.TestCase):
         self.assertEqual(extract_json(raw_inner_ticks), {"path": "README.md", "newContent": "```\n{}\n```"})
         raw_log_path = 'Log: {"status": 500, "path": "/api/metrics"}\nFix: {"path": "src/M.java", "newContent": "ok"}'
         self.assertEqual(extract_json(raw_log_path), {"path": "src/M.java", "newContent": "ok"})
-        for bad_branch in ("", "-main", "main.lock", "a..b", "a/./b", "/main"):
+        for bad_branch in ("", "-main", "main.lock", "release.lock/1.0", "release/.draft", "main.", "a..b", "a/./b", "/main"):
             with self.assertRaises(ValueError):
                 _validate_branch(bad_branch)
+        raw_two_inner_ticks = '```json\n{"path": "README.md", "newContent": "```a```\\n```b```"}\n```'
+        self.assertEqual(extract_json(raw_two_inner_ticks)["path"], "README.md")
         with self.assertRaises(ValueError):
             extract_json("no json here")
 
@@ -170,7 +172,40 @@ class GitHubRepoTests(unittest.IsolatedAsyncioTestCase):
             current_sha = "blob-sha"
             with self.assertRaises(RuntimeError):
                 await gh.create_pull_request("src/A.java", "class A { /* fixed */ }", "t", "b", "fix/1")
-            self.assertEqual(len(deleted_refs), 1)
+            self.assertEqual(deleted_refs, ["/repos/o/r/git/refs/heads/fix/1"])
+
+    async def test_reconciles_ambiguous_branch_and_pr_creation_failures(self):
+        deleted_refs = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET" and request.url.path.endswith("/git/ref/heads/main"):
+                return httpx.Response(200, json={"ref": "refs/heads/main", "object": {"sha": "base-sha"}})
+            if request.method == "GET" and request.url.path.endswith("/git/ref/heads/fix/ambig"):
+                return httpx.Response(200, json={"ref": "refs/heads/fix/ambig", "object": {"sha": "base-sha"}})
+            if request.method == "GET" and "/contents/" in request.url.path:
+                encoded = base64.b64encode(b"class A {}").decode("ascii")
+                return httpx.Response(200, json={
+                    "type": "file", "encoding": "base64", "size": 10, "content": encoded, "sha": "blob-sha",
+                })
+            if request.method == "POST" and request.url.path.endswith("/git/refs"):
+                raise httpx.ReadTimeout("dropped response")
+            if request.method == "PUT" and "/contents/" in request.url.path:
+                return httpx.Response(200, json={"commit": {"sha": "new-sha"}})
+            if request.method == "POST" and request.url.path.endswith("/pulls"):
+                raise httpx.ReadTimeout("dropped PR response")
+            if request.method == "GET" and request.url.path.endswith("/pulls"):
+                return httpx.Response(200, json=[{"html_url": "https://github.com/o/r/pull/77"}])
+            if request.method == "DELETE" and "/git/refs/heads/" in request.url.path:
+                deleted_refs.append(request.url.path)
+                return httpx.Response(204)
+            raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+        async with httpx.AsyncClient(base_url="https://api.github.com", transport=httpx.MockTransport(handler)) as client:
+            gh = GitHubRepo("https://github.com/o/r", "tok", client=client)
+            await gh.read_file("src/A.java")
+            pr_url = await gh.create_pull_request("src/A.java", "class A { /* fixed */ }", "t", "b", "fix/ambig")
+            self.assertEqual(pr_url, "https://github.com/o/r/pull/77")
+            self.assertEqual(deleted_refs, [])
 
 
 class AntigravityAgentTests(unittest.IsolatedAsyncioTestCase):
@@ -200,14 +235,14 @@ class AntigravityAgentTests(unittest.IsolatedAsyncioTestCase):
         ), patch("agents.remediation_server.Agent", side_effect=fake_agent_cls):
             agent = AntigravityRemediationAgent(model="gemini-4-neon", api_key="test-key")
             result = await agent.propose_fix(fake_gh, _sample_request())
+            self.assertEqual(len(captured_configs), 1)
+            cfg = captured_configs[0]
+            self.assertFalse(os.path.exists(cfg.app_data_dir))
 
         self.assertEqual(result["path"], "src/MetricsResource.java")
-        self.assertEqual(len(captured_configs), 1)
-        cfg = captured_configs[0]
         self.assertEqual(cfg.model, "gemini-4-neon")
         self.assertEqual(cfg.workspaces, [])
         self.assertEqual([t.__name__ for t in cfg.tools], ["find_repo_files", "read_repo_file"])
-        self.assertFalse(os.path.exists(cfg.app_data_dir))
 
     async def test_propose_fix_timeout_raises_timeout_error(self):
         fake_agent = MagicMock()
@@ -424,21 +459,32 @@ class RemediationServiceAndA2ATests(unittest.IsolatedAsyncioTestCase):
                     ("{not-json", -32700),
                     ('{"jsonrpc": "2.0", "id": NaN, "method": "GetTask", "params": {"id": "x"}}', -32700),
                     ('{"jsonrpc": "2.0", "id": 1e309, "method": "GetTask", "params": {"id": "x"}}', -32600),
+                    ('{"jsonrpc": "2.0", "id": "\\ud800", "method": "GetTask", "params": {"id": "x"}}', -32600),
                     (json.dumps({"jsonrpc": "2.0", "id": "2"}), -32600),
                     (json.dumps({"jsonrpc": "2.0", "id": True, "method": "GetTask", "params": {}}), -32600),
                     (json.dumps({"jsonrpc": "2.0", "id": "3", "method": "Unknown", "params": {}}), -32601),
                     (json.dumps({"jsonrpc": "2.0", "id": "4", "method": "GetTask", "params": []}), -32602),
                     (json.dumps({"jsonrpc": "2.0", "id": "5", "method": "SendMessage", "params": {"message": {"parts": []}}}), -32602),
+                    (json.dumps({"jsonrpc": "2.0", "id": "5b", "method": "SendMessage", "params": {"message": {"taskId": "t-1", "parts": [{"text": "{}"}]}}}), -32602),
                     (json.dumps({"jsonrpc": "2.0", "id": "6", "method": "GetTask", "params": {"id": "missing"}}), -32001),
                 ):
                     resp = await client.post("/", headers=auth_headers, content=body)
                     self.assertEqual(resp.json()["error"]["code"], expected_code)
 
+                bad_ver = await client.post(
+                    "/", headers={**auth_headers, "A2A-Version": "2.0"},
+                    json={"jsonrpc": "2.0", "id": "7v", "method": "GetTask", "params": {"id": "x"}},
+                )
+                self.assertEqual(bad_ver.json()["error"]["code"], -32009)
+
                 data_part_resp = await client.post("/", headers=auth_headers, json={
                     "jsonrpc": "2.0", "id": "7", "method": "SendMessage",
-                    "params": {"message": {"parts": [{"data": _sample_request().model_dump()}]}},
+                    "params": {
+                        "message": {"parts": [{"data": _sample_request().model_dump()}]},
+                        "configuration": {"returnImmediately": False},
+                    },
                 })
-                self.assertIn("task", data_part_resp.json()["result"])
+                self.assertEqual(data_part_resp.json()["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED")
 
                 oversized = await client.post("/", headers=auth_headers, content="x" * 1_100_000)
                 self.assertEqual(oversized.status_code, 413)
@@ -476,7 +522,10 @@ class RemediationServiceAndA2ATests(unittest.IsolatedAsyncioTestCase):
                 headers = {"Authorization": "Bearer secret-token"}
                 send_body = {
                     "jsonrpc": "2.0", "id": "1", "method": "SendMessage",
-                    "params": {"message": {"parts": [{"text": _sample_request().model_dump_json()}]}},
+                    "params": {
+                        "message": {"parts": [{"text": _sample_request().model_dump_json()}]},
+                        "configuration": {"returnImmediately": True},
+                    },
                 }
                 r1 = await client.post("/", headers=headers, json=send_body)
                 task_id = r1.json()["result"]["task"]["id"]
