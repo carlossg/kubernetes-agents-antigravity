@@ -11,4 +11,4 @@ images:
   - name: kubernetes-agents-antigravity
     newName: ghcr.io/carlossg/kubernetes-agents-antigravity
     newTag: main
-    digest: sha256:083c7e00d06cc5b13c728a01dc068706a6fbc4f831887ec07f19f94824f3ec05
+    digest: sha256:bacbbb77b4d5a36d5fd5afaf522cc35c0029cfb9360b9ed54493acf7b3fc1fda
