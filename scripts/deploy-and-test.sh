@@ -57,18 +57,19 @@ kubectl create secret generic argo-rollouts-secret \
 # 5. Deploy manifests using the GCR registry image
 echo "📄 Deploying agent workloads..."
 cat k8s/agents.yaml | sed "s|kubernetes-agents-antigravity:latest|${IMAGE_URL}|g" | kubectl apply -f -
-cat k8s/log-analyst-sandbox.yaml | sed "s|kubernetes-agents-antigravity:latest|${IMAGE_URL}|g" | kubectl apply -f -
+cat k8s/remediation-sandbox.yaml | sed "s|kubernetes-agents-antigravity:latest|${IMAGE_URL}|g" | kubectl apply -f -
 
 # 6. Wait for deployments
 echo "⏳ Waiting for specialist deployments to be ready..."
 kubectl rollout status deployment/kubernetes-agent-orchestrator -n argo-rollouts --timeout=3m
+kubectl rollout status deployment/kubernetes-agent-logs -n argo-rollouts --timeout=3m
 kubectl rollout status deployment/kubernetes-agent-metrics -n argo-rollouts --timeout=3m
 kubectl rollout status deployment/kubernetes-agent-events -n argo-rollouts --timeout=3m
 
-echo "⏳ Waiting for log analyst sandbox to be ready..."
+echo "⏳ Waiting for remediation sandbox to be ready..."
 # Give GKE a moment to schedule sandbox pods
 sleep 15
-kubectl wait --for=condition=Ready pod -l app=kubernetes-agent-logs -n argo-rollouts --timeout=5m
+kubectl wait --for=condition=Ready pod -l app=kubernetes-agent-remediation -n argo-rollouts --timeout=5m
 
 # 7. Run Test Analysis Execution
 echo "🧪 Running end-to-end orchestration analysis test..."

@@ -5,10 +5,10 @@ namespace: argo-rollouts
 
 resources:
   - agents.yaml
-  - log-analyst-sandbox.yaml
+  - remediation-sandbox.yaml
 
 images:
   - name: kubernetes-agents-antigravity
     newName: ghcr.io/carlossg/kubernetes-agents-antigravity
     newTag: main
-    digest: sha256:c9b201350d3206677fe0b16540012ad4af76b3fea73ed96e7f5e67df0e62d673
+    digest: sha256:d876d44e902d442ff111f27a17e3379d5906ac6b5ed04679082f73dcf108f850
