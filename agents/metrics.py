@@ -1,4 +1,4 @@
-"""Application counter windows and resource snapshots, collected without an LLM."""
+"""Application counter windows collected from /q/metrics without an LLM."""
 import asyncio
 import math
 import os
@@ -186,23 +186,6 @@ def scrape_application_metrics(namespace: str, selector: str) -> tuple[dict, lis
     return snapshots, errors
 
 
-def fetch_kubernetes_pod_metrics(namespace: str, label_selector: str) -> dict:
-    custom_api = client.CustomObjectsApi()
-    response = custom_api.list_namespaced_custom_object(
-        group="metrics.k8s.io", version="v1beta1", namespace=namespace,
-        plural="pods", label_selector=label_selector, _request_timeout=REQUEST_TIMEOUT,
-    )
-    items = response.get("items", [])
-    if not items:
-        raise ValueError(f"No resource metrics match {label_selector}")
-    return {
-        item["metadata"]["name"]: {
-            c["name"]: c["usage"] for c in item.get("containers", [])
-        }
-        for item in items
-    }
-
-
 async def _gather_side_scrapes(
     selectors: dict[str, str], scrape_fn, timeout_seconds: float,
 ) -> tuple[dict[str, tuple[dict, list[str]]], list[str]]:
@@ -308,21 +291,9 @@ class MetricsDataAgent:
                 if attempt < waits and "canary" in report.data:
                     activity.feed.emit(activity.TOOL_RESULT, "Gathering more canary evidence",
                                        f"requests={report.data['canary']['windowRequests']} minimum={minimum}")
-        for side, selector in selectors.items():
+        for side in selectors:
             if side in report.data and not report.data[side]["sampleSufficient"]:
                 report.warnings.append(f"{side}: insufficient or incomplete request window")
-            remaining = total_deadline - time.monotonic()
-            if remaining <= 0:
-                report.errors.append(f"{side}: resource snapshot skipped at collection deadline")
-                continue
-            try:
-                async with asyncio.timeout(remaining):
-                    resources = await asyncio.to_thread(
-                        fetch_kubernetes_pod_metrics, namespace, selector,
-                    )
-                report.data.setdefault(side, {})["resources"] = resources
-            except (client.ApiException, KubernetesHTTPError, OSError, ValueError, TimeoutError) as exc:
-                report.errors.append(f"{side}: resource snapshot unavailable: {exc}")
         if "stable" in report.data and "canary" in report.data:
             stable, canary = report.data["stable"], report.data["canary"]
             report.data["comparisons"] = {}

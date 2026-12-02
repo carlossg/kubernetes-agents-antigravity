@@ -434,9 +434,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "3"}, clear=True)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={"pod": {"app": {"memory": "64Mi"}}})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_thin_sample_waits_bounded_and_zero_traffic_explicit(self, scrape, resources, sleep, config):
+    async def test_thin_sample_waits_bounded_and_zero_traffic_explicit(self, scrape, sleep, config):
         scrape.return_value = ({"p": counters(100)}, [])
         report = await MetricsDataAgent().collect("ns", "stable", "canary")
         self.assertEqual(sleep.await_count, 4)
@@ -447,9 +446,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch.dict(os.environ, {}, clear=True)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_sample_waits_stop_after_sufficient_window(self, scrape, resources, sleep, config):
+    async def test_sample_waits_stop_after_sufficient_window(self, scrape, sleep, config):
         counts = {"stable": 0, "canary": 0}
 
         def snapshot(namespace, selector):
@@ -464,9 +462,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch.dict(os.environ, {}, clear=True)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_reset_after_initial_growth_cannot_recover_into_a_false_window(self, scrape, resources, sleep, config):
+    async def test_reset_after_initial_growth_cannot_recover_into_a_false_window(self, scrape, sleep, config):
         # The reset remains above the original baseline: comparing only to the baseline misses it.
         values = [100, 400, 200, 1000, 1600]
         counts = {"stable": 0, "canary": 0}
@@ -505,9 +502,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "1"}, clear=True)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_missed_scrape_preserves_prior_restart_count_and_coverage(self, scrape, resources, sleep, config):
+    async def test_missed_scrape_preserves_prior_restart_count_and_coverage(self, scrape, sleep, config):
         p0 = {**counters(100), "restartCount": 0}
         p1 = {**counters(800), "restartCount": 1}
         stable_seq = [({"s": counters(100)}, []), ({"s": counters(700)}, []), ({"s": counters(1300)}, [])]
@@ -528,9 +524,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "0"}, clear=True)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", side_effect=KubernetesHTTPError("metrics API down"))
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_partial_pod_coverage_insufficient_and_resource_http_error_keeps_windows(self, scrape, resources, sleep, config):
+    async def test_partial_pod_coverage_insufficient_keeps_windows(self, scrape, sleep, config):
         idx = {"stable": 0, "canary": 0}
 
         def snapshot(namespace, selector):
@@ -545,14 +540,12 @@ http_request_duration_seconds{quantile="0.95"} 0.1
         self.assertFalse(report.data["canary"]["sampleSufficient"])
         self.assertTrue(report.data["stable"]["sampleSufficient"])
         self.assertEqual(report.status, "partial")
-        self.assertTrue(any("resource snapshot unavailable" in e for e in report.errors))
 
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "3"}, clear=True)
     @patch("agents.metrics.SAMPLING_TIMEOUT_SECONDS", 0.05)
     @patch("agents.metrics.ensure_config")
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_sampling_deadline_preserves_completed_round(self, scrape, resources, config):
+    async def test_sampling_deadline_preserves_completed_round(self, scrape, config):
         counts = {"stable": 0, "canary": 0}
         waits = 0
 
@@ -575,9 +568,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "1"}, clear=True)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_pod_churn_across_followups_keeps_sample_insufficient(self, scrape, resources, sleep, config):
+    async def test_pod_churn_across_followups_keeps_sample_insufficient(self, scrape, sleep, config):
         stable_seq = [({"s": counters(100)}, []), ({"s": counters(700)}, []), ({"s": counters(1300)}, [])]
         canary_seq = [
             ({"a": counters(100)}, []),
@@ -599,9 +591,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch("agents.metrics.SAMPLING_TIMEOUT_SECONDS", 0.05)
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
-    @patch("agents.metrics.fetch_kubernetes_pod_metrics", return_value={})
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_completed_side_preserved_when_other_scrape_times_out(self, scrape, resources, sleep, config):
+    async def test_completed_side_preserved_when_other_scrape_times_out(self, scrape, sleep, config):
         phase = {"stable": 0, "canary": 0}
         real_to_thread = asyncio.to_thread
 
