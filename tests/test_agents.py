@@ -537,9 +537,10 @@ http_request_duration_seconds{quantile="0.95"} 0.1
         scrape.side_effect = snapshot
         report = await MetricsDataAgent().collect("ns", "stable", "canary")
         self.assertEqual(report.data["canary"]["windowRequests"], 600)
-        self.assertFalse(report.data["canary"]["sampleSufficient"])
+        self.assertTrue(report.data["canary"]["sampleSufficient"])
         self.assertTrue(report.data["stable"]["sampleSufficient"])
-        self.assertEqual(report.status, "partial")
+        self.assertEqual(report.status, "ok")
+        self.assertTrue(any("application metrics unavailable" in w for w in report.warnings))
 
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "3"}, clear=True)
     @patch("agents.metrics.SAMPLING_TIMEOUT_SECONDS", 0.05)
@@ -569,7 +570,7 @@ http_request_duration_seconds{quantile="0.95"} 0.1
     @patch("agents.metrics.ensure_config")
     @patch("agents.metrics.asyncio.sleep", new_callable=AsyncMock)
     @patch("agents.metrics.scrape_application_metrics")
-    async def test_pod_churn_across_followups_keeps_sample_insufficient(self, scrape, sleep, config):
+    async def test_pod_churn_across_followups_still_judges_healthy_pods(self, scrape, sleep, config):
         stable_seq = [({"s": counters(100)}, []), ({"s": counters(700)}, []), ({"s": counters(1300)}, [])]
         canary_seq = [
             ({"a": counters(100)}, []),
@@ -585,7 +586,8 @@ http_request_duration_seconds{quantile="0.95"} 0.1
 
         scrape.side_effect = snapshot
         report = await MetricsDataAgent().collect("ns", "stable", "canary")
-        self.assertFalse(report.data["canary"]["sampleSufficient"])
+        self.assertTrue(report.data["canary"]["sampleSufficient"])
+        self.assertEqual(report.data["canary"]["windowRequests"], 600)
 
     @patch.dict(os.environ, {"ANALYSIS_MAX_SAMPLE_WAITS": "0"}, clear=True)
     @patch("agents.metrics.SAMPLING_TIMEOUT_SECONDS", 0.05)

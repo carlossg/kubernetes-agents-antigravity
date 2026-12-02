@@ -147,7 +147,7 @@ def window_metrics(first: dict, latest: dict, seconds: float, excluded: set[str]
         "windowMeanLatencyMs": latency_sum / latency_count * 1000 if latency_count > 0 and has_latency else None,
         "windowWorstPodMeanLatencyMs": worst_latency,
         "windowWorstPod": worst_pod,
-        "complete": not warnings and usable > 0,
+        "complete": usable > 0 and has_errors and has_latency,
         "warnings": warnings,
     }
 
@@ -227,15 +227,12 @@ class MetricsDataAgent:
         for side in timed_out_baseline:
             report.errors.append(f"{side}: metrics baseline timed out at collection deadline")
         baseline = {side: initial_results[side][0] if side in initial_results else {} for side in selectors}
-        initial_errors = {
-            side: list(initial_results[side][1]) if side in initial_results else ["baseline timed out"]
-            for side in selectors
-        }
         previous = {side: dict(snap) for side, snap in baseline.items()}
         seen_pods = {side: set(snap) for side, snap in baseline.items()}
         invalid_pods = {side: set() for side in selectors}
         for side, (snap, errors) in initial_results.items():
-            report.errors.extend(f"{side}: {e}" for e in errors)
+            target = report.warnings if snap else report.errors
+            target.extend(f"{side}: {e}" for e in errors)
         active_selectors = {s: sel for s, sel in selectors.items() if s in initial_results}
         if active_selectors:
             for attempt in range(waits + 1):
@@ -256,7 +253,8 @@ class MetricsDataAgent:
                 for side in timed_out:
                     report.errors.append(f"{side}: metrics sampling timed out at collection deadline")
                 for side, (snapshot, errors) in samples.items():
-                    report.errors.extend(f"{side}: {e}" for e in errors)
+                    target = report.warnings if snapshot else report.errors
+                    target.extend(f"{side}: {e}" for e in errors)
                     for pod, sample in snapshot.items():
                         if pod in previous[side]:
                             prior = previous[side][pod]
@@ -265,18 +263,14 @@ class MetricsDataAgent:
                                     or any(new[k] < old[k] for k in old.keys() & new.keys())
                                     or sample.get("restartCount", 0) != prior.get("restartCount", 0)):
                                 invalid_pods[side].add(pod)
+                        elif pod not in seen_pods[side]:
+                            baseline[side][pod] = sample
                         previous[side][pod] = sample
                     seen_pods[side].update(snapshot)
                     window = window_metrics(baseline[side], snapshot, elapsed, invalid_pods[side])
-                    full_coverage = (
-                        bool(snapshot)
-                        and not initial_errors[side]
-                        and not errors
-                        and seen_pods[side] == set(baseline[side]) == set(snapshot)
-                    )
                     report.data[side] = {
                         **window,
-                        "sampleSufficient": window["complete"] and full_coverage and (window["windowRequests"] or 0) >= minimum,
+                        "sampleSufficient": window["complete"] and (window["windowRequests"] or 0) >= minimum,
                         "minRequests": minimum,
                         "maxPodQuantiles": {
                             pod: sample["maxPodQuantiles"] for pod, sample in snapshot.items()
