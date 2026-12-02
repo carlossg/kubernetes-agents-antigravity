@@ -169,9 +169,19 @@ def scrape_application_metrics(namespace: str, selector: str) -> tuple[dict, lis
     for pod in pods:
         key = f"{pod.metadata.name}/{pod.metadata.uid}"
         try:
-            text = api.connect_get_namespaced_pod_proxy_with_path(
-                name=f"{pod.metadata.name}:{port}", namespace=namespace,
-                path=path, _request_timeout=REQUEST_TIMEOUT,
+            text = api.api_client.call_api(
+                "/api/v1/namespaces/{namespace}/pods/{name}/proxy/{path}",
+                "GET",
+                path_params={
+                    "name": f"{pod.metadata.name}:{port}",
+                    "namespace": namespace,
+                    "path": path,
+                },
+                header_params={"Accept": "text/plain"},
+                response_types_map={200: "str"},
+                auth_settings=["BearerToken"],
+                _return_http_data_only=True,
+                _request_timeout=REQUEST_TIMEOUT,
             )
             snapshots[key] = parse_application_metrics(text)
             snapshots[key]["restartCount"] = sum(

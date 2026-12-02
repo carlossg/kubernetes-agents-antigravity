@@ -14,7 +14,7 @@ from urllib3.exceptions import HTTPError as KubernetesHTTPError
 
 from agents import activity
 from agents.analysis import AnalysisAgent, SecondOpinionAnalysisAgent
-from agents.contracts import AnalysisResult, EvidenceBundle, EvidenceReport
+from agents.contracts import AnalysisResult, EvidenceBundle, EvidenceReport, MetricComparison
 from agents.data import AnalysisDataAgent, DiagnosticsDataAgent, RolloutStatusDataAgent, collect_report
 from agents.decisions import AnalysisGrade, grade_analysis, parse_grade
 from agents.events import collect_events
@@ -392,15 +392,21 @@ http_request_duration_seconds{quantile="0.95"} 0.1
             metadata=client.V1ObjectMeta(name="pod-1", uid="uid-1"),
             status=client.V1PodStatus(container_statuses=[]),
         )]
-        factory.return_value.connect_get_namespaced_pod_proxy_with_path.return_value = (
+        factory.return_value.api_client.call_api.return_value = (
             "http_requests_total 600\nhttp_requests_error_total 6\n"
             "http_request_duration_seconds_sum 12\nhttp_request_duration_seconds_count 600\n"
         )
         snapshot, errors = scrape_application_metrics("ns", "role=canary")
         self.assertEqual(errors, [])
         self.assertEqual(snapshot["pod-1/uid-1"]["counters"]["http_requests_total"], 600)
-        kwargs = factory.return_value.connect_get_namespaced_pod_proxy_with_path.call_args.kwargs
-        self.assertEqual((kwargs["name"], kwargs["path"], kwargs["namespace"]), ("pod-1:8080", "q/metrics", "ns"))
+        args = factory.return_value.api_client.call_api.call_args.args
+        kwargs = factory.return_value.api_client.call_api.call_args.kwargs
+        self.assertEqual(args, ("/api/v1/namespaces/{namespace}/pods/{name}/proxy/{path}", "GET"))
+        self.assertEqual(kwargs["path_params"], {"name": "pod-1:8080", "namespace": "ns", "path": "q/metrics"})
+        self.assertEqual(kwargs["header_params"], {"Accept": "text/plain"})
+        self.assertEqual(kwargs["response_types_map"], {200: "str"})
+        self.assertEqual(kwargs["auth_settings"], ["BearerToken"])
+        self.assertTrue(kwargs["_return_http_data_only"])
 
     def test_missing_error_and_latency_counters_remain_unknown(self):
         result = window_metrics(
@@ -792,6 +798,35 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         with patch("agents.orchestrator.pause_rollout", new_callable=AsyncMock) as pause:
             await self.run_pipeline(primary=analysis(False), pause_on_uncertainty=True)
         pause.assert_not_awaited()
+
+    async def test_analysis_metrics_event_emitted_before_summary_when_present(self):
+        rows = [
+            MetricComparison(name="errorRate", canary="0.94%", stable="1.02%", verdict="pass"),
+            MetricComparison(name="p95", canary="47.7ms", stable="47.5ms", verdict="pass"),
+        ]
+        with_metrics = AnalysisResult(
+            promote=True, confidence=92,
+            analysis="Healthy.\nerrorRate 0.94% vs 1.02%.\nNo exceptions.",
+            rootCause="", remediation="Promote", summary="Healthy",
+            issueCategory="NO_ISSUES", suspectClasses=[], metricComparisons=rows,
+        )
+        with patch.object(activity.feed, "_events", []):
+            await self.run_pipeline(primary=with_metrics)
+            events = activity.feed.events()
+        types = [e["type"] for e in events]
+        self.assertIn(activity.ANALYSIS_METRICS, types)
+        metrics_idx = types.index(activity.ANALYSIS_METRICS)
+        summary_idx = types.index(activity.ANALYSIS_SUMMARY)
+        self.assertLess(metrics_idx, summary_idx)
+        self.assertEqual(
+            json.loads(events[metrics_idx]["details"]),
+            [r.model_dump() for r in rows],
+        )
+
+        with patch.object(activity.feed, "_events", []):
+            await self.run_pipeline(primary=analysis(True))
+            empty_types = [e["type"] for e in activity.feed.events()]
+        self.assertNotIn(activity.ANALYSIS_METRICS, empty_types)
 
     async def test_operational_rollback_delegated_too(self):
         with patch("agents.orchestrator.RemediationAgent.delegate") as delegate:

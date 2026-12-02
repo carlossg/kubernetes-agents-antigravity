@@ -20,9 +20,14 @@ SYSTEM_INSTRUCTIONS = (
     "confidence; they are not proof of a regression. Consider operator thresholds in notes only "
     "when consistent with these rules. Classify code-level defects as CODE_BUG, resource or "
     "infrastructure problems as OPERATIONAL, and healthy as NO_ISSUES. "
-    "Give a concise evidence-based analysis, root cause, recommended remediation, a one-line "
-    "summary (at most 120 characters), application suspect classes, and up to six metric comparisons "
-    "using only observed values. Confidence is an integer 0-100."
+    "Give an evidence-based analysis formatted as 2-4 short lines separated by \\n "
+    "(line 1: the verdict and why in one sentence; line 2: key metric comparisons, canary vs stable; "
+    "line 3+: log findings), root cause, recommended remediation, a one-line "
+    "summary (at most 120 characters), application suspect classes, and metricComparisons: "
+    "one row per metric the metrics report actually shows (errorRate, successRate, p95, p99, "
+    "fleetMeanLatency, worstPodLatency, heap/GC when reported) — at most 6 rows, values as short "
+    "strings with units, verdict pass/fail against the thresholds (include fail rows), empty when "
+    "the report has no numbers. Confidence is an integer 0-100."
 )
 
 

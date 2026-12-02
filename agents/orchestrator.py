@@ -1,5 +1,6 @@
 """Collect -> analyze -> grade -> optional second opinion -> pause -> remediate."""
 import asyncio
+import json
 import os
 import time
 
@@ -55,6 +56,12 @@ class AnalysisOrchestratorAgent:
         activity.feed.emit(activity.AGENT_START, agent.__class__.__name__, agent.model)
         result = await agent.analyze(evidence, notes)
         activity.feed.emit(activity.AGENT_COMPLETE, agent.__class__.__name__, agent.model)
+        if result.metricComparisons:
+            activity.feed.emit(
+                activity.ANALYSIS_METRICS,
+                "Canary vs stable metrics",
+                json.dumps([row.model_dump() for row in result.metricComparisons]),
+            )
         activity.feed.emit(activity.ANALYSIS_SUMMARY, result.summary, result.analysis)
         activity.feed.emit(activity.CONFIDENCE_SCORE, f"Self-reported confidence {result.confidence}%")
         return result
