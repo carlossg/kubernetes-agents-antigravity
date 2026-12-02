@@ -392,21 +392,35 @@ http_request_duration_seconds{quantile="0.95"} 0.1
             metadata=client.V1ObjectMeta(name="pod-1", uid="uid-1"),
             status=client.V1PodStatus(container_statuses=[]),
         )]
-        factory.return_value.api_client.call_api.return_value = (
+        factory.return_value.connect_get_namespaced_pod_proxy_with_path.return_value = (
             "http_requests_total 600\nhttp_requests_error_total 6\n"
             "http_request_duration_seconds_sum 12\nhttp_request_duration_seconds_count 600\n"
         )
         snapshot, errors = scrape_application_metrics("ns", "role=canary")
         self.assertEqual(errors, [])
         self.assertEqual(snapshot["pod-1/uid-1"]["counters"]["http_requests_total"], 600)
-        args = factory.return_value.api_client.call_api.call_args.args
-        kwargs = factory.return_value.api_client.call_api.call_args.kwargs
-        self.assertEqual(args, ("/api/v1/namespaces/{namespace}/pods/{name}/proxy/{path}", "GET"))
-        self.assertEqual(kwargs["path_params"], {"name": "pod-1:8080", "namespace": "ns", "path": "q/metrics"})
-        self.assertEqual(kwargs["header_params"], {"Accept": "text/plain"})
-        self.assertEqual(kwargs["response_types_map"], {200: "str"})
-        self.assertEqual(kwargs["auth_settings"], ["BearerToken"])
-        self.assertTrue(kwargs["_return_http_data_only"])
+        kwargs = factory.return_value.connect_get_namespaced_pod_proxy_with_path.call_args.kwargs
+        self.assertEqual((kwargs["name"], kwargs["path"], kwargs["namespace"]), ("pod-1:8080", "q/metrics", "ns"))
+        self.assertFalse(kwargs["_preload_content"])
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("agents.metrics.client.CoreV1Api")
+    def test_application_scrape_decodes_raw_openmetrics_bytes(self, factory):
+        factory.return_value.list_namespaced_pod.return_value.items = [client.V1Pod(
+            metadata=client.V1ObjectMeta(name="pod-1", uid="uid-1"),
+            status=client.V1PodStatus(container_statuses=[]),
+        )]
+        factory.return_value.connect_get_namespaced_pod_proxy_with_path.return_value = SimpleNamespace(
+            data=(
+                b"# TYPE http_requests counter\n"
+                b'http_requests_total{app="demo"} 600.0\n'
+                b'http_requests_error_total{app="demo"} 6.0\n'
+                b"# EOF\n"
+            )
+        )
+        snapshot, errors = scrape_application_metrics("ns", "role=canary")
+        self.assertEqual(errors, [])
+        self.assertEqual(snapshot["pod-1/uid-1"]["counters"]['http_requests_total{app="demo"}'], 600.0)
 
     def test_missing_error_and_latency_counters_remain_unknown(self):
         result = window_metrics(
