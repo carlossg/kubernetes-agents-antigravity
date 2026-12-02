@@ -677,8 +677,10 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         second.assert_awaited_once()
         self.assertEqual(delegate.call_args.args[0].issueCategory, "CODE_BUG")
         events = activity.feed.events()
-        self.assertLess(next(e["id"] for e in events if e["type"] == activity.ANALYSIS_ESCALATED),
+        self.assertLess(next(e["id"] for e in events if e["type"] == activity.MODEL_ESCALATION),
                         next(e["id"] for e in events if e["type"] == activity.DECISION))
+        decision = next(e for e in events if e["type"] == activity.DECISION)
+        self.assertTrue(decision["message"].startswith("Rollback: "))
 
     async def test_reversal_to_promote_skips_remediation(self):
         with patch.dict(os.environ, {"ANALYSIS_SECOND_OPINION_MODEL": "gemini-4-argon"}), patch(
@@ -830,8 +832,12 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(activity.feed, "_events", []):
             await self.run_pipeline(primary=analysis(True))
-            empty_types = [e["type"] for e in activity.feed.events()]
+            empty_events = activity.feed.events()
+            empty_types = [e["type"] for e in empty_events]
         self.assertNotIn(activity.ANALYSIS_METRICS, empty_types)
+        self.assertIn(activity.QUALITY_CHECK, empty_types)
+        decision = next(e for e in empty_events if e["type"] == activity.DECISION)
+        self.assertTrue(decision["message"].startswith("Continue: "))
 
     async def test_operational_rollback_delegated_too(self):
         with patch("agents.orchestrator.RemediationAgent.delegate") as delegate:

@@ -44,9 +44,14 @@ class AnalysisOrchestratorAgent:
         except (httpx.HTTPError, ValueError) as exc:
             activity.feed.emit(activity.ERROR, fallback_message, str(exc))
             return None
+        finding = (
+            "the evidence does not support this conclusion" if grade.disputed
+            else "the evidence backs the conclusion" if grade.supported >= 0.5
+            else "the evidence is neutral"
+        )
         activity.feed.emit(
-            activity.QUALITY_CHECKED,
-            "Conclusion disputed" if grade.disputed else "Conclusion supported" if grade.supported >= 0.5 else "Evidence neutral",
+            activity.QUALITY_CHECK,
+            f"Quality check: {round(grade.supported * 100)}/100 — {finding}",
             f"mode={self.grading_mode}; supportScore={grade.supported:.3f}; "
             f"contradiction={grade.contradiction:.3f}; sufficiency={grade.sufficiency:.3f}",
         )
@@ -93,7 +98,7 @@ class AnalysisOrchestratorAgent:
                 activity.feed.emit(activity.ERROR, "Second opinion skipped; retaining primary conclusion",
                                    "Insufficient time budget before pause gate")
             else:
-                activity.feed.emit(activity.ANALYSIS_ESCALATED, "Requesting an independent second opinion",
+                activity.feed.emit(activity.MODEL_ESCALATION, "Escalated for a second opinion",
                                    self.second_opinion_model)
                 try:
                     async with asyncio.timeout(remaining):
@@ -124,10 +129,10 @@ class AnalysisOrchestratorAgent:
                 # Fail the HTTP measurement rather than allow an uncertain promotion after a failed hold.
                 activity.feed.emit(activity.ERROR, "Required rollout pause failed", f"{namespace}/{rollout_name}")
                 raise
-            activity.feed.emit(activity.PAUSE_GATE_TRIGGERED, f"Paused rollout '{paused}'",
-                               f"effectiveConfidence={effective}; threshold={context.uncertaintyThreshold}")
+            activity.feed.emit(activity.PAUSE_GATE, "Held for human review",
+                               f"rollout={paused}; effectiveConfidence={effective}; threshold={context.uncertaintyThreshold}")
 
-        verdict = "PROMOTE" if result.promote else "ABORT"
+        verdict = "Continue" if result.promote else "Rollback"
         activity.feed.emit(activity.CONFIDENCE_SCORE, f"Effective confidence {effective}%")
         activity.feed.emit(activity.DECISION, f"{verdict}: {result.summary}", result.rootCause)
         if not result.promote and repo_url:
