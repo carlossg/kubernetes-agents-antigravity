@@ -174,7 +174,7 @@ make run-orchestrator
 
 For in-cluster use, build the image and apply `kubectl apply -k k8s/` after
 configuring the API key secret, image reference, workload RBAC and optional remote
-remediation endpoint. The log sandbox requires a `gvisor` RuntimeClass and the
+remediation endpoint. The remediation sandbox requires a `gvisor` RuntimeClass and the
 `agents.x-k8s.io` Sandbox CRD. The checked-in image digest is not rebuilt
 automatically by source changes.
 

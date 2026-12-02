@@ -1,0 +1,92 @@
+apiVersion: agents.x-k8s.io/v1alpha1
+kind: Sandbox
+metadata:
+  name: kubernetes-agent-remediation
+  namespace: argo-rollouts
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        app: kubernetes-agent-remediation
+    spec:
+      runtimeClassName: gvisor
+      serviceAccountName: kubernetes-remediation-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        sandbox.gke.io/runtime: gvisor
+      tolerations:
+        - key: "sandbox.gke.io/runtime"
+          value: "gvisor"
+          effect: "NoSchedule"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+      containers:
+        - name: agent
+          image: kubernetes-agents-antigravity:latest
+          imagePullPolicy: Always
+          args: ["--role", "remediation"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: GEMINI_MODEL
+              value: gemini-4-neon
+            - name: REMEDIATION_MODEL
+              value: gemini-4-neon
+            - name: REMEDIATION_ALLOWED_REPOS
+              value: "https://github.com/carlossg/argo-rollouts-aiops-dashboard,https://github.com/kdubois/argo-rollouts-quarkus-demo"
+            - name: REMEDIATION_PUBLIC_URL
+              value: "http://kubernetes-agent-remediation.argo-rollouts.svc.cluster.local:8080/"
+            - name: REMEDIATION_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: remediation-agent-secret
+                  key: REMEDIATION_AGENT_TOKEN
+                  optional: true
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: argo-rollouts-secret
+                  key: GEMINI_API_KEY
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: argo-rollouts-secret
+                  key: GITHUB_TOKEN
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /.well-known/agent-card.json
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /.well-known/agent-card.json
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
